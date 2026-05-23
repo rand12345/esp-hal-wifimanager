@@ -68,13 +68,19 @@ pub async fn init_wm(
         None
     };
 
+    // When keep_ap_after_connection is set we always go through the AP provisioning
+    // path so the AP is started unconditionally.  Stored credentials are fed to the
+    // connection worker immediately, so the STA connects automatically without any
+    // user interaction.
     let mut wifi_connected = false;
-    if let Some(ref wifi_setup) = wifi_setup {
-        log::debug!("Read wifi_setup from flash: {wifi_setup:?}");
-        controller.set_config(&wifi_setup.to_configuration()?)?;
+    if !settings.keep_ap_after_connection {
+        if let Some(ref wifi_setup) = wifi_setup {
+            log::debug!("Read wifi_setup from flash: {wifi_setup:?}");
+            controller.set_config(&wifi_setup.to_configuration()?)?;
 
-        wifi_connected =
-            utils::try_to_wifi_connect(&mut controller, settings.wifi_conn_timeout).await;
+            wifi_connected =
+                utils::try_to_wifi_connect(&mut controller, settings.wifi_conn_timeout).await;
+        }
     }
 
     let wifi_setup = if wifi_connected {
@@ -108,6 +114,16 @@ pub async fn init_wm(
         )
         .await?;
 
+        // Auto-apply stored credentials so STA connects immediately in STA+AP mode.
+        #[cfg(feature = "ap")]
+        if settings.keep_ap_after_connection {
+            if let Some(ref stored) = wifi_setup {
+                if let Ok(json) = serde_json::to_string(stored) {
+                    wm_signals.wifi_conn_info_sig.signal(json.into_bytes());
+                }
+            }
+        }
+
         #[cfg(feature = "env")]
         wm_signals
             .wifi_conn_info_sig
@@ -129,7 +145,20 @@ pub async fn init_wm(
         )
         .await?;
 
-        controller.set_config(&wifi_setup.to_configuration()?)?;
+        #[cfg(feature = "ap")]
+        let post_provision_config = if settings.keep_ap_after_connection {
+            esp_radio::wifi::Config::AccessPointStation(
+                wifi_setup.to_station()?,
+                esp_radio::wifi::ap::AccessPointConfig::default()
+                    .with_ssid(generated_ssid.clone()),
+            )
+        } else {
+            wifi_setup.to_configuration()?
+        };
+        #[cfg(not(feature = "ap"))]
+        let post_provision_config = wifi_setup.to_configuration()?;
+
+        controller.set_config(&post_provision_config)?;
         if settings.esp_restart_after_connection {
             log::info!("Wifimanager reset after succesfull first connection...");
             Timer::after_millis(1000).await;
@@ -138,6 +167,16 @@ pub async fn init_wm(
 
         wifi_setup
     };
+    #[cfg(feature = "ap")]
+    let wifi_configuration = if settings.keep_ap_after_connection {
+        esp_radio::wifi::Config::AccessPointStation(
+            wifi_setup.to_station()?,
+            esp_radio::wifi::ap::AccessPointConfig::default().with_ssid(generated_ssid),
+        )
+    } else {
+        wifi_setup.to_configuration()?
+    };
+    #[cfg(not(feature = "ap"))]
     let wifi_configuration = wifi_setup.to_configuration()?;
     let data = wifi_setup.data;
 
@@ -251,7 +290,9 @@ async fn wifi_connection_worker(
                 }
 
                 #[cfg(feature = "ap")]
-                esp_hal_dhcp_server::dhcp_close();
+                if !settings.keep_ap_after_connection {
+                    esp_hal_dhcp_server::dhcp_close();
+                }
 
                 Timer::after_millis(1000).await;
                 wm_signals.signal_end();

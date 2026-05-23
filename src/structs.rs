@@ -89,6 +89,17 @@ pub struct WmSettings {
 
     /// Signal that will be sent when wifi peripheral sends StaDisconnected or WifiConnected
     pub wifi_conn_signal: Option<Rc<Signal<CriticalSectionRawMutex, bool>>>,
+
+    /// Keep the provisioning AP running after WiFi connection is established.
+    ///
+    /// When `true`:
+    /// - The AP is always started, even when stored credentials exist.
+    /// - Stored credentials are auto-applied so the STA connects without user input.
+    /// - The DHCP server is never shut down, so the AP stays reachable at all times.
+    /// - The ongoing connection task uses `AccessPointStation` mode.
+    ///
+    /// Default: `false` (AP is torn down once STA is connected).
+    pub keep_ap_after_connection: bool,
 }
 
 impl core::fmt::Debug for WmSettings {
@@ -108,6 +119,7 @@ impl core::fmt::Debug for WmSettings {
                 "wifi_conn_signal",
                 &self.wifi_conn_signal.as_ref().map(|_| "Assigned"),
             )
+            .field("keep_ap_after_connection", &self.keep_ap_after_connection)
             .finish()
     }
 }
@@ -153,6 +165,7 @@ impl Default for WmSettings {
             esp_restart_after_connection: false,
 
             wifi_conn_signal: None,
+            keep_ap_after_connection: false,
         }
     }
 }
